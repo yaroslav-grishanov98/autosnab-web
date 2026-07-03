@@ -154,7 +154,7 @@ export default function HistoryPage() {
                       <p className="font-medium text-gray-900">{item.name}</p>
                       <p className="text-xs text-gray-500 mt-0.5">{item.supplier}</p>
                       {item.comment && (
-                        <p className="text-xs text-gray-400 mt-0.5 italic">"{item.comment}"</p>
+                        <p className="text-xs text-gray-400 mt-0.5 italic">&quot;{item.comment}&quot;</p>
                       )}
                     </div>
                     <div className="text-right">
