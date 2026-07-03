@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { useRouter } from 'next/navigation'
 import { getSemanticHints, searchProducts } from '@/lib/semantic-search'
 import { cleanVoiceSearchQuery } from '@/lib/voice-search'
-import { Mic, MicOff } from 'lucide-react'
+import { ImageUp, Mic, MicOff } from 'lucide-react'
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike
 
@@ -60,7 +60,11 @@ export default function CatalogPage() {
   const [category, setCategory] = useState('Все')
   const [isListening, setIsListening] = useState(false)
   const [voiceMessage, setVoiceMessage] = useState('')
+  const [imageMessage, setImageMessage] = useState('')
+  const [imagePreview, setImagePreview] = useState('')
+  const [isImageSearching, setIsImageSearching] = useState(false)
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
 
   // Модалка: добавить в избранное
   const [pendingFav, setPendingFav] = useState<Product | null>(null)
@@ -184,6 +188,50 @@ export default function CatalogPage() {
     recognition.start()
   }
 
+  const handleImageSearch = async (file: File | null) => {
+    if (!file) return
+
+    if (!file.type.startsWith('image/')) {
+      setImageMessage('Загрузите фото товара, упаковки или блюда.')
+      return
+    }
+
+    if (file.size > 8 * 1024 * 1024) {
+      setImageMessage('Фото слишком большое. Максимальный размер 8 МБ.')
+      return
+    }
+
+    setIsImageSearching(true)
+    setImageMessage('Распознаю фото...')
+    setImagePreview(URL.createObjectURL(file))
+
+    const formData = new FormData()
+    formData.append('image', file)
+
+    try {
+      const response = await fetch('/api/vision-search', {
+        method: 'POST',
+        body: formData,
+      })
+      const data = await response.json()
+
+      if (!response.ok) {
+        setImageMessage(data.error ?? 'Не удалось распознать фото.')
+        return
+      }
+
+      setSearch(data.query)
+      setImageMessage(`Фото распознано: ${data.query}`)
+    } catch {
+      setImageMessage('Не удалось отправить фото на распознавание.')
+    } finally {
+      setIsImageSearching(false)
+      if (imageInputRef.current) {
+        imageInputRef.current.value = ''
+      }
+    }
+  }
+
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
@@ -213,8 +261,27 @@ export default function CatalogPage() {
             onChange={(e) => {
               setSearch(e.target.value)
               setVoiceMessage('')
+              setImageMessage('')
             }}
           />
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => handleImageSearch(e.target.files?.[0] ?? null)}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={() => imageInputRef.current?.click()}
+            disabled={isImageSearching}
+            title="Поиск по фото"
+            aria-label="Поиск по фото"
+          >
+            <ImageUp />
+          </Button>
           <Button
             type="button"
             variant={isListening ? 'destructive' : 'outline'}
@@ -226,6 +293,19 @@ export default function CatalogPage() {
             {isListening ? <MicOff /> : <Mic />}
           </Button>
         </div>
+        {(imageMessage || imagePreview) && (
+          <div className="mb-3 flex items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
+            {imagePreview && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={imagePreview}
+                alt="Фото для поиска"
+                className="h-12 w-12 rounded-md object-cover"
+              />
+            )}
+            <span>{imageMessage}</span>
+          </div>
+        )}
         {voiceMessage && (
           <div className="mb-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-700">
             {voiceMessage}
