@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { useRouter } from 'next/navigation'
 import { getSemanticHints, searchProducts } from '@/lib/semantic-search'
 import { cleanVoiceSearchQuery } from '@/lib/voice-search'
-import { ImageUp, Mic, MicOff } from 'lucide-react'
+import { ImageUp, Mic, MicOff, SlidersHorizontal, X } from 'lucide-react'
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike
 
@@ -44,12 +44,25 @@ interface WindowWithSpeechRecognition extends Window {
   webkitSpeechRecognition?: SpeechRecognitionConstructor
 }
 
+type SortMode = 'relevance' | 'name' | 'price-asc' | 'price-desc'
+type PriceRangeId = 'all' | 'under-100' | '100-300' | '300-700' | '700-plus'
+
 const CATEGORIES = ['Все', ...Array.from(new Set(MOCK_CATALOG.map((p) => p.category)))]
+const SUPPLIERS = ['Все поставщики', ...Array.from(new Set(MOCK_CATALOG.map((p) => p.supplier))).sort((a, b) => a.localeCompare(b, 'ru'))]
+const UNITS = ['Все ед.', ...Array.from(new Set(MOCK_CATALOG.map((p) => p.unit))).sort((a, b) => a.localeCompare(b, 'ru'))]
+const PRICE_RANGES: { id: PriceRangeId; label: string; min?: number; max?: number }[] = [
+  { id: 'all', label: 'Любая цена' },
+  { id: 'under-100', label: 'До 100 ₽', max: 100 },
+  { id: '100-300', label: '100-300 ₽', min: 100, max: 300 },
+  { id: '300-700', label: '300-700 ₽', min: 300, max: 700 },
+  { id: '700-plus', label: 'От 700 ₽', min: 700 },
+]
 
 export default function CatalogPage() {
   const router = useRouter()
   const favorites = useStore((s) => s.favorites)
   const favoriteLists = useStore((s) => s.favoriteLists)
+  const cartItems = useStore((s) => s.cartItems)
   const addToFavorites = useStore((s) => s.addToFavorites)
   const removeFromFavorites = useStore((s) => s.removeFromFavorites)
   const addToFavoriteList = useStore((s) => s.addToFavoriteList)
@@ -63,6 +76,13 @@ export default function CatalogPage() {
   const [imageMessage, setImageMessage] = useState('')
   const [imagePreview, setImagePreview] = useState('')
   const [isImageSearching, setIsImageSearching] = useState(false)
+  const [showFilters, setShowFilters] = useState(false)
+  const [supplier, setSupplier] = useState('Все поставщики')
+  const [unit, setUnit] = useState('Все ед.')
+  const [priceRange, setPriceRange] = useState<PriceRangeId>('all')
+  const [sortMode, setSortMode] = useState<SortMode>('relevance')
+  const [onlyFavorites, setOnlyFavorites] = useState(false)
+  const [onlyCart, setOnlyCart] = useState(false)
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -81,11 +101,68 @@ export default function CatalogPage() {
   const [notFoundForm, setNotFoundForm] = useState({ name: '', quantity: '', unit: '', comment: '', role: '' })
 
   const favoriteIds = new Set(favorites.map((f) => f.id))
+  const cartIds = new Set(cartItems.map((item) => item.id))
 
   const rankedProducts = searchProducts(MOCK_CATALOG, search, category, 'Все')
-  const filtered = rankedProducts.map((item) => item.product)
+  const activePriceRange = PRICE_RANGES.find((range) => range.id === priceRange) ?? PRICE_RANGES[0]
+  const filteredRankedProducts = rankedProducts
+    .filter(({ product }) => {
+      const matchSupplier = supplier === 'Все поставщики' || product.supplier === supplier
+      const matchUnit = unit === 'Все ед.' || product.unit === unit
+      const price = product.price ?? 0
+      const matchPrice =
+        activePriceRange.id === 'all' ||
+        ((activePriceRange.min === undefined || price >= activePriceRange.min) &&
+          (activePriceRange.max === undefined || price <= activePriceRange.max))
+      const matchFavorites = !onlyFavorites || favoriteIds.has(product.id)
+      const matchCart = !onlyCart || cartIds.has(product.id)
+
+      return matchSupplier && matchUnit && matchPrice && matchFavorites && matchCart
+    })
+    .sort((a, b) => {
+      if (sortMode === 'name') {
+        return a.product.name.localeCompare(b.product.name, 'ru')
+      }
+
+      if (sortMode === 'price-asc') {
+        return (a.product.price ?? Number.MAX_SAFE_INTEGER) - (b.product.price ?? Number.MAX_SAFE_INTEGER)
+      }
+
+      if (sortMode === 'price-desc') {
+        return (b.product.price ?? 0) - (a.product.price ?? 0)
+      }
+
+      return b.score - a.score || a.product.name.localeCompare(b.product.name, 'ru')
+    })
+  const filtered = filteredRankedProducts.map((item) => item.product)
   const hasSemanticResults = rankedProducts.some((item) => item.reason === 'semantic')
   const semanticHints = getSemanticHints(search)
+  const activeFilterCount = [
+    category !== 'Все',
+    supplier !== 'Все поставщики',
+    unit !== 'Все ед.',
+    priceRange !== 'all',
+    onlyFavorites,
+    onlyCart,
+  ].filter(Boolean).length
+  const activeFilters = [
+    category !== 'Все' ? { label: category, reset: () => setCategory('Все') } : null,
+    supplier !== 'Все поставщики' ? { label: supplier, reset: () => setSupplier('Все поставщики') } : null,
+    unit !== 'Все ед.' ? { label: unit, reset: () => setUnit('Все ед.') } : null,
+    priceRange !== 'all' ? { label: activePriceRange.label, reset: () => setPriceRange('all') } : null,
+    onlyFavorites ? { label: 'В избранном', reset: () => setOnlyFavorites(false) } : null,
+    onlyCart ? { label: 'В заказе', reset: () => setOnlyCart(false) } : null,
+  ].filter((filter): filter is { label: string; reset: () => void } => filter !== null)
+
+  const resetFilters = () => {
+    setCategory('Все')
+    setSupplier('Все поставщики')
+    setUnit('Все ед.')
+    setPriceRange('all')
+    setOnlyFavorites(false)
+    setOnlyCart(false)
+    setSortMode('relevance')
+  }
 
   // Избранное
   const handleFavClick = (product: Product) => {
@@ -317,6 +394,123 @@ export default function CatalogPage() {
             {semanticHints.flatMap((hint) => hint.categories).join(', ')} и близкими товарами.
           </div>
         )}
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant={showFilters ? 'secondary' : 'outline'}
+            onClick={() => setShowFilters((value) => !value)}
+          >
+            <SlidersHorizontal />
+            Фильтры
+            {activeFilterCount > 0 && (
+              <span className="ml-1 rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                {activeFilterCount}
+              </span>
+            )}
+          </Button>
+          <select
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as SortMode)}
+            className="h-8 rounded-lg border border-gray-200 bg-white px-2.5 text-sm text-gray-700 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
+          >
+            <option value="relevance">Сортировка: релевантность</option>
+            <option value="name">Сортировка: название</option>
+            <option value="price-asc">Цена: сначала дешевле</option>
+            <option value="price-desc">Цена: сначала дороже</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setOnlyFavorites((value) => !value)}
+            className={`h-8 rounded-lg border px-3 text-sm font-medium transition-colors ${
+              onlyFavorites
+                ? 'border-blue-200 bg-blue-50 text-blue-700'
+                : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+            }`}
+          >
+            В избранном
+          </button>
+          <button
+            type="button"
+            onClick={() => setOnlyCart((value) => !value)}
+            className={`h-8 rounded-lg border px-3 text-sm font-medium transition-colors ${
+              onlyCart
+                ? 'border-blue-200 bg-blue-50 text-blue-700'
+                : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+            }`}
+          >
+            В заказе
+          </button>
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="h-8 px-2 text-sm font-medium text-gray-400 hover:text-gray-700"
+            >
+              Сбросить
+            </button>
+          )}
+        </div>
+        {showFilters && (
+          <div className="mb-3 grid grid-cols-1 gap-2 rounded-lg border border-gray-200 bg-gray-50 p-3 md:grid-cols-3">
+            <label className="flex flex-col gap-1 text-xs font-medium text-gray-500">
+              Поставщик
+              <select
+                value={supplier}
+                onChange={(e) => setSupplier(e.target.value)}
+                className="h-8 rounded-lg border border-gray-200 bg-white px-2 text-sm text-gray-700 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
+              >
+                {SUPPLIERS.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-gray-500">
+              Единица
+              <select
+                value={unit}
+                onChange={(e) => setUnit(e.target.value)}
+                className="h-8 rounded-lg border border-gray-200 bg-white px-2 text-sm text-gray-700 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
+              >
+                {UNITS.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-gray-500">
+              Цена
+              <select
+                value={priceRange}
+                onChange={(e) => setPriceRange(e.target.value as PriceRangeId)}
+                className="h-8 rounded-lg border border-gray-200 bg-white px-2 text-sm text-gray-700 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
+              >
+                {PRICE_RANGES.map((range) => (
+                  <option key={range.id} value={range.id}>
+                    {range.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+        {activeFilters.length > 0 && (
+          <div className="mb-3 flex flex-wrap gap-2">
+            {activeFilters.map((filter) => (
+              <button
+                key={filter.label}
+                type="button"
+                onClick={filter.reset}
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-blue-100 bg-blue-50 px-2.5 text-xs font-medium text-blue-700 hover:border-blue-200 hover:bg-blue-100"
+              >
+                {filter.label}
+                <X className="size-3" />
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex gap-2 flex-wrap">
           {CATEGORIES.map((cat) => (
             <button
@@ -398,7 +592,7 @@ export default function CatalogPage() {
       </div>
 
       <p className="text-xs text-gray-400 mt-3 text-right">
-        Найдено: {filtered.length} из {MOCK_CATALOG.length}
+        Найдено: {filtered.length} из {rankedProducts.length} в текущей выдаче · всего {MOCK_CATALOG.length}
       </p>
 
       {/* Модалка: добавить в избранное */}
