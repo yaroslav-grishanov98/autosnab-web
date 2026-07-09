@@ -943,7 +943,7 @@ export default function CatalogPage() {
                 onClick={useNextImageSuggestion}
                 className="shrink-0"
               >
-                Не то
+                Другой вариант
               </Button>
             )}
             <Button
@@ -1150,6 +1150,7 @@ export default function CatalogPage() {
                     <td className="px-4 py-3">
                       <div className="flex gap-1.5">
                         <button
+                          type="button"
                           onClick={() => handleFavClick(product)}
                           className={`text-sm px-2.5 py-1.5 rounded-lg border transition-all font-medium ${
                             isFav
@@ -1160,6 +1161,7 @@ export default function CatalogPage() {
                           {isFav ? '★' : '☆'}
                         </button>
                         <button
+                          type="button"
                           onClick={() => handleAddToOrder(product)}
                           className="text-sm px-2.5 py-1.5 rounded-lg border border-gray-200 text-gray-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 transition-all font-medium"
                         >
@@ -1167,7 +1169,12 @@ export default function CatalogPage() {
                         </button>
                         {search.trim() && (
                           <button
-                            onClick={() => handleOpenBadResultFeedback(product)}
+                            type="button"
+                            onClick={(event) => {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              handleOpenBadResultFeedback(product)
+                            }}
                             className="text-sm px-2.5 py-1.5 rounded-lg border border-red-100 text-red-500 hover:border-red-200 hover:bg-red-50 transition-all font-medium"
                           >
                             Не то
