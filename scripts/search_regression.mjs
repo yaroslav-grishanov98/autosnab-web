@@ -103,6 +103,10 @@ const cases = [
     query: 'салфетки',
     maxResults: 0,
   },
+  {
+    query: 'ром',
+    maxResults: 0,
+  },
 ]
 
 let failures = 0

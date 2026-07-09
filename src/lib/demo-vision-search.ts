@@ -1,5 +1,3 @@
-import crypto from 'crypto'
-
 const DEMO_QUERIES = [
   'рыба и морепродукты',
   'красная рыба',
@@ -37,7 +35,7 @@ function buildSuggestions(query: string) {
   return [query, ...DEMO_QUERIES.filter((item) => item !== query)]
 }
 
-export function getDemoVisionQuery(fileName: string, buffer: Buffer) {
+export function getDemoVisionQuery(fileName: string) {
   const normalizedName = normalizeFileName(fileName)
   const hint = FILE_NAME_HINTS.find((item) =>
     item.tokens.some((token) => normalizedName.includes(token))
@@ -51,13 +49,9 @@ export function getDemoVisionQuery(fileName: string, buffer: Buffer) {
     }
   }
 
-  const digest = crypto.createHash('sha256').update(buffer).digest()
-  const index = digest[0] % 5
-  const query = DEMO_QUERIES[index]
-
   return {
-    query,
-    suggestions: buildSuggestions(query),
-    mode: 'demo-hash' as const,
+    query: '',
+    suggestions: [],
+    mode: 'demo-unrecognized' as const,
   }
 }

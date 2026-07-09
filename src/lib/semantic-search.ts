@@ -22,6 +22,19 @@ const normalize = (value: string) =>
 
 const hasTerm = (haystack: string, term: string) => haystack.includes(normalize(term))
 
+const hasWholeToken = (haystack: string, term: string) =>
+  haystack.split(' ').includes(normalize(term))
+
+const hasSearchPhrase = (haystack: string, phrase: string) => {
+  const normalizedPhrase = normalize(phrase)
+
+  if (!normalizedPhrase) return false
+  if (normalizedPhrase.includes(' ')) return haystack.includes(normalizedPhrase)
+  if (normalizedPhrase.length <= 3) return hasWholeToken(haystack, normalizedPhrase)
+
+  return haystack.includes(normalizedPhrase)
+}
+
 const matchesRuleCategory = (productCategory: string, rule: SemanticRule) =>
   rule.categories.some((hintCategory) => hasTerm(productCategory, hintCategory))
 
@@ -127,13 +140,13 @@ export function searchProducts(
       let score = 0
       let semanticScore = 0
 
-      if (name.includes(normalizedQuery)) score += 120
-      if (article.includes(normalizedQuery)) score += 100
-      if (supplier.includes(normalizedQuery)) score += 30
-      if (productCategory.includes(normalizedQuery)) score += 60
+      if (hasSearchPhrase(name, normalizedQuery)) score += 120
+      if (hasSearchPhrase(article, normalizedQuery)) score += 100
+      if (hasSearchPhrase(supplier, normalizedQuery)) score += 30
+      if (hasSearchPhrase(productCategory, normalizedQuery)) score += 60
 
       for (const token of normalizedQuery.split(' ')) {
-        if (token.length > 2 && name.includes(token)) score += 20
+        if (token.length > 2 && hasSearchPhrase(name, token)) score += 20
       }
 
       for (const hint of semanticHints) {

@@ -34,7 +34,21 @@ function cleanQuery(value: string) {
 }
 
 function demoResponse(image: File, buffer: Buffer, fallbackReason?: string) {
-  const demo = getDemoVisionQuery(image.name, buffer)
+  const demo = getDemoVisionQuery(image.name)
+
+  if (!demo.query) {
+    return Response.json(
+      {
+        error:
+          'Demo photo search can only use filename hints. Set OPENAI_API_KEY for real image recognition.',
+        suggestions: [],
+        rawText: '',
+        mode: demo.mode,
+        fallbackReason,
+      },
+      { status: 422 }
+    )
+  }
 
   return Response.json({
     query: demo.query,
