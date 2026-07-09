@@ -33,6 +33,7 @@ export default function FavoritesPage() {
   const [activeList, setActiveList] = useState<string | null>(favoriteLists[0]?.id ?? null)
   const [newListName, setNewListName] = useState('')
   const [showNewList, setShowNewList] = useState(false)
+  const [allSearch, setAllSearch] = useState('')
   const [listSearch, setListSearch] = useState('')
   const [listScope, setListScope] = useState<ListScope>('current')
   const [listSupplier, setListSupplier] = useState('Все поставщики')
@@ -49,6 +50,11 @@ export default function FavoritesPage() {
     setShowNewList(false)
   }
 
+  const normalizedAllSearch = normalize(allSearch)
+  const filteredFavorites = favorites.filter((item) => {
+    const haystack = normalize(`${item.name} ${item.article} ${item.supplier} ${item.category} ${item.unit}`)
+    return !normalizedAllSearch || haystack.includes(normalizedAllSearch)
+  })
   const currentList = favoriteLists.find((l) => l.id === activeList)
   const listRows = favoriteLists.flatMap((list) =>
     list.items.map((item) => ({
@@ -167,6 +173,26 @@ export default function FavoritesPage() {
             </div>
           ) : (
             <>
+              <div className="border-b border-gray-100 p-4">
+                <Input
+                  placeholder="Поиск в избранном: товар, артикул, поставщик, категория..."
+                  value={allSearch}
+                  onChange={(e) => setAllSearch(e.target.value)}
+                />
+                <p className="mt-2 text-xs text-gray-400">
+                  Найдено {filteredFavorites.length} из {favorites.length} товаров
+                </p>
+              </div>
+              {filteredFavorites.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-16 gap-3">
+                  <div className="text-4xl">🔍</div>
+                  <p className="text-gray-500">В избранном ничего не найдено</p>
+                  <button onClick={() => setAllSearch('')} className="text-sm font-medium text-blue-600">
+                    Сбросить поиск
+                  </button>
+                </div>
+              ) : (
+              <>
               <table className="w-full text-sm">
                 <thead className="bg-gray-50 border-b border-gray-200">
                   <tr>
@@ -178,7 +204,7 @@ export default function FavoritesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {favorites.map((item) => (
+                  {filteredFavorites.map((item) => (
                     <tr key={item.id} className="hover:bg-gray-50">
                       <td className="px-4 py-3 font-medium text-gray-900">{item.name}</td>
                       <td className="px-4 py-3 text-gray-600">{item.supplier}</td>
@@ -202,13 +228,15 @@ export default function FavoritesPage() {
                 <Button
                   className="bg-blue-600 hover:bg-blue-700 text-white"
                   onClick={() => {
-                    favorites.forEach((item) => addToCart(item, 1))
+                    filteredFavorites.forEach((item) => addToCart(item, 1))
                     router.push('/order')
                   }}
                 >
                   Добавить в заказ
                 </Button>
               </div>
+              </>
+              )}
             </>
           )}
         </div>

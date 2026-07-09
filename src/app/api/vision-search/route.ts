@@ -1,3 +1,5 @@
+import { getDemoVisionQuery } from '@/lib/demo-vision-search'
+
 export const runtime = 'nodejs'
 
 const MAX_IMAGE_SIZE = 8 * 1024 * 1024
@@ -31,18 +33,19 @@ function cleanQuery(value: string) {
     .trim()
 }
 
+function demoResponse(image: File, buffer: Buffer, fallbackReason?: string) {
+  const demo = getDemoVisionQuery(image.name, buffer)
+
+  return Response.json({
+    query: demo.query,
+    suggestions: demo.suggestions,
+    rawText: demo.query,
+    mode: demo.mode,
+    fallbackReason,
+  })
+}
+
 export async function POST(request: Request) {
-  const apiKey = process.env.OPENAI_API_KEY
-
-  if (!apiKey) {
-    return Response.json(
-      {
-        error: 'Фото-поиск ещё не подключён на сервере: не задан OPENAI_API_KEY.',
-      },
-      { status: 503 }
-    )
-  }
-
   const formData = await request.formData()
   const image = formData.get('image')
 
@@ -59,9 +62,23 @@ export async function POST(request: Request) {
   }
 
   const buffer = Buffer.from(await image.arrayBuffer())
+  const apiKey = process.env.OPENAI_API_KEY ?? process.env.Open_AI_API_KEY
+  const demoEnabled = process.env.DEMO_VISION_SEARCH !== '0'
+
+  if (!apiKey && demoEnabled) {
+    return demoResponse(image, buffer)
+  }
+
+  if (!apiKey) {
+    return Response.json(
+      { error: 'Фото-поиск еще не подключен на сервере: не задан OPENAI_API_KEY.' },
+      { status: 503 }
+    )
+  }
+
   const base64Image = buffer.toString('base64')
   const imageUrl = `data:${image.type};base64,${base64Image}`
-  const model = process.env.OPENAI_VISION_MODEL ?? 'gpt-5.5'
+  const model = process.env.OPENAI_VISION_MODEL ?? 'gpt-4o-mini'
 
   const response = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',
@@ -92,6 +109,11 @@ export async function POST(request: Request) {
 
   if (!response.ok) {
     const message = await response.text()
+
+    if (demoEnabled) {
+      return demoResponse(image, buffer, message)
+    }
+
     return Response.json(
       { error: 'Не удалось распознать фото.', details: message },
       { status: response.status }
@@ -103,11 +125,15 @@ export async function POST(request: Request) {
   const query = cleanQuery(rawText)
 
   if (!query) {
+    if (demoEnabled) {
+      return demoResponse(image, buffer, 'empty vision response')
+    }
+
     return Response.json(
       { error: 'Не удалось получить поисковый запрос по фото.' },
       { status: 422 }
     )
   }
 
-  return Response.json({ query, rawText })
+  return Response.json({ query, rawText, mode: 'vision-api' })
 }

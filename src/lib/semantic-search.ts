@@ -1,48 +1,16 @@
 import type { Product } from './mock-data'
+import { SEMANTIC_RULES, type SemanticRule } from './product-taxonomy'
 
 export interface RankedProduct {
   product: Product
   score: number
-  reason: 'exact' | 'semantic'
+  reason: 'exact' | 'semantic' | 'vector' | 'hybrid'
 }
 
-interface SemanticRule {
-  triggers: string[]
-  terms: string[]
-  categories: string[]
+export interface ParsedSearchQuery {
+  query: string
+  maxPrice?: number
 }
-
-const SEMANTIC_RULES: SemanticRule[] = [
-  {
-    triggers: ['краб', 'камчат', 'камчатский', 'морепродукт', 'морской деликатес'],
-    terms: [
-      'треск',
-      'тунец',
-      'сайра',
-      'сардин',
-      'сельд',
-      'шпрот',
-      'кильк',
-      'морской капуст',
-    ],
-    categories: ['рыба и морепродукты'],
-  },
-  {
-    triggers: ['красная рыба', 'лосось', 'семга', 'форель'],
-    terms: ['рыба', 'тунец', 'сельд', 'треск'],
-    categories: ['рыба и морепродукты'],
-  },
-  {
-    triggers: ['зерно', 'эспрессо', 'капучино', 'латте'],
-    terms: ['кофе', 'ambassador', 'lavazza'],
-    categories: ['кофе'],
-  },
-  {
-    triggers: ['молочка', 'молочные продукты', 'сырники'],
-    terms: ['молоко', 'сыр', 'творог', 'маскарпоне', 'моцарелла', 'рикотта'],
-    categories: ['сыр,масло,яйца'],
-  },
-]
 
 const normalize = (value: string) =>
   value
@@ -54,8 +22,68 @@ const normalize = (value: string) =>
 
 const hasTerm = (haystack: string, term: string) => haystack.includes(normalize(term))
 
+const matchesRuleCategory = (productCategory: string, rule: SemanticRule) =>
+  rule.categories.some((hintCategory) => hasTerm(productCategory, hintCategory))
+
+const matchesRuleTerm = (name: string, productCategory: string, rule: SemanticRule) =>
+  rule.terms.some((term) => hasTerm(name, term) || hasTerm(productCategory, term))
+
+const isExcludedByRule = (name: string, rule: SemanticRule) =>
+  rule.excludeTerms?.some((term) => hasTerm(name, term)) ?? false
+
+const isCategoryExcludedByRule = (productCategory: string, rule: SemanticRule) =>
+  rule.excludeCategories?.some((category) => hasTerm(productCategory, category)) ?? false
+
+const matchesStrictRule = (name: string, productCategory: string, rule: SemanticRule) => {
+  if (isCategoryExcludedByRule(productCategory, rule)) {
+    return false
+  }
+
+  if (rule.requireTerm) {
+    return !isExcludedByRule(name, rule) && matchesRuleTerm(name, productCategory, rule)
+  }
+
+  if (matchesRuleCategory(productCategory, rule)) {
+    return !isExcludedByRule(name, rule)
+  }
+
+  if (isExcludedByRule(name, rule)) {
+    return false
+  }
+
+  return matchesRuleTerm(name, productCategory, rule)
+}
+
+export function parseSearchQuery(query: string): ParsedSearchQuery {
+  let normalizedQuery = normalize(query)
+  let maxPrice: number | undefined
+
+  const priceMatch = normalizedQuery.match(
+    /(?:до|дешевле|меньше|не дороже|цена до)\s*(\d+(?:[.,]\d+)?)/
+  )
+
+  if (priceMatch) {
+    maxPrice = Number(priceMatch[1].replace(',', '.'))
+    normalizedQuery = normalize(
+      normalizedQuery.replace(
+        /(?:до|дешевле|меньше|не дороже|цена до)\s*\d+(?:[.,]\d+)?\s*(?:р|руб|рублей)?/g,
+        ' '
+      )
+    )
+  }
+
+  normalizedQuery = normalize(
+    normalizedQuery.replace(/\b(товары|товар|найди|покажи|есть|что|из|каталога|руб|рублей|р)\b/g, ' ')
+  )
+
+  return {
+    query: maxPrice !== undefined ? normalizedQuery : normalizedQuery || query.trim(),
+    maxPrice,
+  }
+}
+
 export function getSemanticHints(query: string): SemanticRule[] {
-  const normalizedQuery = normalize(query)
+  const normalizedQuery = parseSearchQuery(query).query
   if (!normalizedQuery) return []
 
   return SEMANTIC_RULES.filter((rule) =>
@@ -69,8 +97,10 @@ export function searchProducts(
   category: string,
   allCategoryLabel: string
 ): RankedProduct[] {
-  const normalizedQuery = normalize(query)
-  const semanticHints = getSemanticHints(query)
+  const parsedQuery = parseSearchQuery(query)
+  const normalizedQuery = parsedQuery.query
+  const semanticHints = getSemanticHints(normalizedQuery)
+  const strictHints = semanticHints.filter((hint) => hint.strict)
 
   return products
     .map((product) => {
@@ -86,6 +116,14 @@ export function searchProducts(
       const supplier = normalize(product.supplier)
       const article = normalize(product.article)
       const productCategory = normalize(product.category)
+
+      if (
+        strictHints.length > 0 &&
+        !strictHints.some((hint) => matchesStrictRule(name, productCategory, hint))
+      ) {
+        return null
+      }
+
       let score = 0
       let semanticScore = 0
 
@@ -94,8 +132,12 @@ export function searchProducts(
       if (supplier.includes(normalizedQuery)) score += 30
       if (productCategory.includes(normalizedQuery)) score += 60
 
+      for (const token of normalizedQuery.split(' ')) {
+        if (token.length > 2 && name.includes(token)) score += 20
+      }
+
       for (const hint of semanticHints) {
-        if (hint.categories.some((hintCategory) => hasTerm(productCategory, hintCategory))) {
+        if (matchesRuleCategory(productCategory, hint)) {
           semanticScore += 70
         }
 

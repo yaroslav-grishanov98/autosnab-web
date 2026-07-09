@@ -4,6 +4,10 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "vector:dev": "python scripts/vector_backend.py",
+    "catalog:import": "node scripts/import_catalog_csv.mjs",
+    "search:regression": "node scripts/search_regression.mjs",
+    "search:feedback": "node scripts/search_feedback.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint"

@@ -1,0 +1,31 @@
+{
+  "products": [
+    {
+      "id": "import-1",
+      "article": "LV-1001",
+      "name": "Краб камчатский мясо в/м 1 кг",
+      "supplier": "Левина ОА",
+      "unit": "кг",
+      "price": 3250,
+      "category": "рыба и морепродукты"
+    },
+    {
+      "id": "import-2",
+      "article": "LV-1002",
+      "name": "Тунец филе с/м 2 кг",
+      "supplier": "Левина ОА",
+      "unit": "кг",
+      "price": 980,
+      "category": "рыба и морепродукты"
+    },
+    {
+      "id": "import-3",
+      "article": "LV-2001",
+      "name": "Кофе зерно Ambassador Nero 1 кг",
+      "supplier": "Левина ОА",
+      "unit": "шт",
+      "price": 1580.8,
+      "category": "чай и кофе"
+    }
+  ]
+}

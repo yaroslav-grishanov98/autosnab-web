@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '@/lib/store'
 import { MOCK_CATALOG } from '@/lib/mock-data'
 import type { Product } from '@/lib/mock-data'
@@ -9,8 +9,9 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useRouter } from 'next/navigation'
-import { getSemanticHints, searchProducts } from '@/lib/semantic-search'
+import { getSemanticHints, parseSearchQuery, searchProducts } from '@/lib/semantic-search'
 import { cleanVoiceSearchQuery } from '@/lib/voice-search'
+import { reciprocalRankFusion } from '@/lib/rrf'
 import { ImageUp, Mic, MicOff, SlidersHorizontal, X } from 'lucide-react'
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike
@@ -46,10 +47,39 @@ interface WindowWithSpeechRecognition extends Window {
 
 type SortMode = 'relevance' | 'name' | 'price-asc' | 'price-desc'
 type PriceRangeId = 'all' | 'under-100' | '100-300' | '300-700' | '700-plus'
+type SearchSource = 'text' | 'voice' | 'image' | 'image-suggestion'
+type SearchFeedbackAction = 'bad_result' | 'expected_product_missing'
+type VectorSearchScore = {
+  similarity: number
+  score: number
+}
+type VectorSearchMetadata = {
+  enabled: boolean
+  engine?: string
+  model?: string
+  queryUnderstanding?: {
+    query?: string
+    intent?: string
+    categoryHint?: string
+    usedModel?: boolean
+    model?: string
+  }
+}
+type VisionSearchMetadata = {
+  query?: string
+  rawText?: string
+  mode?: string
+  fallbackReason?: string
+  suggestions: string[]
+  suggestionIndex: number
+  imageName?: string
+  imageType?: string
+  imageSize?: number
+}
 
-const CATEGORIES = ['Все', ...Array.from(new Set(MOCK_CATALOG.map((p) => p.category)))]
-const SUPPLIERS = ['Все поставщики', ...Array.from(new Set(MOCK_CATALOG.map((p) => p.supplier))).sort((a, b) => a.localeCompare(b, 'ru'))]
-const UNITS = ['Все ед.', ...Array.from(new Set(MOCK_CATALOG.map((p) => p.unit))).sort((a, b) => a.localeCompare(b, 'ru'))]
+const ALL_CATEGORY_LABEL = 'Все'
+const ALL_SUPPLIERS_LABEL = 'Все поставщики'
+const ALL_UNITS_LABEL = 'Все ед.'
 const PRICE_RANGES: { id: PriceRangeId; label: string; min?: number; max?: number }[] = [
   { id: 'all', label: 'Любая цена' },
   { id: 'under-100', label: 'До 100 ₽', max: 100 },
@@ -60,6 +90,9 @@ const PRICE_RANGES: { id: PriceRangeId; label: string; min?: number; max?: numbe
 
 export default function CatalogPage() {
   const router = useRouter()
+  const user = useStore((s) => s.user)
+  const role = useStore((s) => s.role)
+  const restaurantName = useStore((s) => s.restaurantName)
   const favorites = useStore((s) => s.favorites)
   const favoriteLists = useStore((s) => s.favoriteLists)
   const cartItems = useStore((s) => s.cartItems)
@@ -69,16 +102,24 @@ export default function CatalogPage() {
   const createFavoriteList = useStore((s) => s.createFavoriteList)
   const addToCart = useStore((s) => s.addToCart)
 
+  const [products, setProducts] = useState<Product[]>(MOCK_CATALOG)
   const [search, setSearch] = useState('')
-  const [category, setCategory] = useState('Все')
+  const [category, setCategory] = useState(ALL_CATEGORY_LABEL)
   const [isListening, setIsListening] = useState(false)
   const [voiceMessage, setVoiceMessage] = useState('')
   const [imageMessage, setImageMessage] = useState('')
   const [imagePreview, setImagePreview] = useState('')
+  const [imageSuggestions, setImageSuggestions] = useState<string[]>([])
+  const [imageSuggestionIndex, setImageSuggestionIndex] = useState(0)
+  const [visionMetadata, setVisionMetadata] = useState<VisionSearchMetadata | null>(null)
   const [isImageSearching, setIsImageSearching] = useState(false)
+  const [searchSource, setSearchSource] = useState<SearchSource>('text')
+  const [vectorScores, setVectorScores] = useState<Record<string, VectorSearchScore>>({})
+  const [vectorSearchEnabled, setVectorSearchEnabled] = useState(false)
+  const [vectorMetadata, setVectorMetadata] = useState<VectorSearchMetadata>({ enabled: false })
   const [showFilters, setShowFilters] = useState(false)
-  const [supplier, setSupplier] = useState('Все поставщики')
-  const [unit, setUnit] = useState('Все ед.')
+  const [supplier, setSupplier] = useState(ALL_SUPPLIERS_LABEL)
+  const [unit, setUnit] = useState(ALL_UNITS_LABEL)
   const [priceRange, setPriceRange] = useState<PriceRangeId>('all')
   const [sortMode, setSortMode] = useState<SortMode>('relevance')
   const [onlyFavorites, setOnlyFavorites] = useState(false)
@@ -99,21 +140,100 @@ export default function CatalogPage() {
   // Модалка: не нашли товар
   const [showNotFound, setShowNotFound] = useState(false)
   const [notFoundForm, setNotFoundForm] = useState({ name: '', quantity: '', unit: '', comment: '', role: '' })
+  const [feedbackProduct, setFeedbackProduct] = useState<Product | null>(null)
+  const [feedbackExpected, setFeedbackExpected] = useState('')
+  const [feedbackComment, setFeedbackComment] = useState('')
+  const [feedbackMessage, setFeedbackMessage] = useState('')
 
   const favoriteIds = new Set(favorites.map((f) => f.id))
   const cartIds = new Set(cartItems.map((item) => item.id))
+  const categories = useMemo(
+    () => [ALL_CATEGORY_LABEL, ...Array.from(new Set(products.map((p) => p.category)))],
+    [products]
+  )
+  const suppliers = useMemo(
+    () => [
+      ALL_SUPPLIERS_LABEL,
+      ...Array.from(new Set(products.map((p) => p.supplier))).sort((a, b) => a.localeCompare(b, 'ru')),
+    ],
+    [products]
+  )
+  const units = useMemo(
+    () => [
+      ALL_UNITS_LABEL,
+      ...Array.from(new Set(products.map((p) => p.unit))).sort((a, b) => a.localeCompare(b, 'ru')),
+    ],
+    [products]
+  )
+  const productsById = useMemo(
+    () => new Map(products.map((product) => [product.id, product])),
+    [products]
+  )
 
-  const rankedProducts = searchProducts(MOCK_CATALOG, search, category, 'Все')
+  const parsedSearch = parseSearchQuery(search)
+  const activeVectorScores = search.trim() ? vectorScores : {}
+  const localRankedProducts = searchProducts(products, search, category, ALL_CATEGORY_LABEL)
+  const localRankedProductById = new Map(localRankedProducts.map((item) => [item.product.id, item]))
+  const vectorRankedProducts = Object.entries(activeVectorScores)
+    .sort(([, a], [, b]) => b.score - a.score)
+    .map(([productId, vector]) => {
+      const product = productsById.get(productId)
+
+      if (!product || (category !== ALL_CATEGORY_LABEL && product.category !== category)) {
+        return null
+      }
+
+      return {
+        product,
+        score: vector.score,
+        reason: 'vector' as const,
+      }
+    })
+    .filter((item): item is { product: Product; score: number; reason: 'vector' } => item !== null)
+  const vectorRankedProductById = new Map(vectorRankedProducts.map((item) => [item.product.id, item]))
+  const rrfScores =
+    search.trim()
+      ? reciprocalRankFusion([
+          {
+            name: 'lexical-taxonomy',
+            items: localRankedProducts.map(({ product }) => product.id),
+            weight: 1.35,
+          },
+          {
+            name: 'vector',
+            items: vectorRankedProducts.map(({ product }) => product.id),
+            weight: 1,
+          },
+        ])
+      : []
+  const rankedProducts = search.trim()
+    ? rrfScores
+        .map((rrfScore) => {
+          const localItem = localRankedProductById.get(rrfScore.id)
+          const vectorItem = vectorRankedProductById.get(rrfScore.id)
+          const item = localItem ?? vectorItem
+
+          if (!item) return null
+
+          return {
+            product: item.product,
+            score: Math.round(rrfScore.score * 100000),
+            reason: rrfScore.sources.length > 1 ? ('hybrid' as const) : item.reason,
+          }
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : localRankedProducts
   const activePriceRange = PRICE_RANGES.find((range) => range.id === priceRange) ?? PRICE_RANGES[0]
   const filteredRankedProducts = rankedProducts
     .filter(({ product }) => {
-      const matchSupplier = supplier === 'Все поставщики' || product.supplier === supplier
-      const matchUnit = unit === 'Все ед.' || product.unit === unit
+      const matchSupplier = supplier === ALL_SUPPLIERS_LABEL || product.supplier === supplier
+      const matchUnit = unit === ALL_UNITS_LABEL || product.unit === unit
       const price = product.price ?? 0
       const matchPrice =
-        activePriceRange.id === 'all' ||
-        ((activePriceRange.min === undefined || price >= activePriceRange.min) &&
-          (activePriceRange.max === undefined || price <= activePriceRange.max))
+        (activePriceRange.id === 'all' ||
+          ((activePriceRange.min === undefined || price >= activePriceRange.min) &&
+            (activePriceRange.max === undefined || price <= activePriceRange.max))) &&
+        (parsedSearch.maxPrice === undefined || price <= parsedSearch.maxPrice)
       const matchFavorites = !onlyFavorites || favoriteIds.has(product.id)
       const matchCart = !onlyCart || cartIds.has(product.id)
 
@@ -135,40 +255,411 @@ export default function CatalogPage() {
       return b.score - a.score || a.product.name.localeCompare(b.product.name, 'ru')
     })
   const filtered = filteredRankedProducts.map((item) => item.product)
-  const hasSemanticResults = rankedProducts.some((item) => item.reason === 'semantic')
+  const hasSemanticResults = rankedProducts.some((item) => item.reason === 'semantic' || item.reason === 'hybrid')
+  const hasVectorResults = Boolean(search.trim()) && vectorSearchEnabled && rankedProducts.some((item) => item.reason === 'vector' || item.reason === 'hybrid')
   const semanticHints = getSemanticHints(search)
   const activeFilterCount = [
-    category !== 'Все',
-    supplier !== 'Все поставщики',
-    unit !== 'Все ед.',
+    category !== ALL_CATEGORY_LABEL,
+    supplier !== ALL_SUPPLIERS_LABEL,
+    unit !== ALL_UNITS_LABEL,
     priceRange !== 'all',
+    parsedSearch.maxPrice !== undefined,
     onlyFavorites,
     onlyCart,
   ].filter(Boolean).length
   const activeFilters = [
-    category !== 'Все' ? { label: category, reset: () => setCategory('Все') } : null,
-    supplier !== 'Все поставщики' ? { label: supplier, reset: () => setSupplier('Все поставщики') } : null,
-    unit !== 'Все ед.' ? { label: unit, reset: () => setUnit('Все ед.') } : null,
+    category !== ALL_CATEGORY_LABEL ? { label: category, reset: () => setCategory(ALL_CATEGORY_LABEL) } : null,
+    supplier !== ALL_SUPPLIERS_LABEL ? { label: supplier, reset: () => setSupplier(ALL_SUPPLIERS_LABEL) } : null,
+    unit !== ALL_UNITS_LABEL ? { label: unit, reset: () => setUnit(ALL_UNITS_LABEL) } : null,
     priceRange !== 'all' ? { label: activePriceRange.label, reset: () => setPriceRange('all') } : null,
+    parsedSearch.maxPrice !== undefined ? { label: `до ${parsedSearch.maxPrice} ₽`, reset: () => setSearch(parsedSearch.query) } : null,
     onlyFavorites ? { label: 'В избранном', reset: () => setOnlyFavorites(false) } : null,
     onlyCart ? { label: 'В заказе', reset: () => setOnlyCart(false) } : null,
   ].filter((filter): filter is { label: string; reset: () => void } => filter !== null)
 
   const resetFilters = () => {
-    setCategory('Все')
-    setSupplier('Все поставщики')
-    setUnit('Все ед.')
+    setCategory(ALL_CATEGORY_LABEL)
+    setSupplier(ALL_SUPPLIERS_LABEL)
+    setUnit(ALL_UNITS_LABEL)
     setPriceRange('all')
     setOnlyFavorites(false)
     setOnlyCart(false)
     setSortMode('relevance')
   }
 
+  const logSearchAction = (
+    action: 'open_favorite' | 'add_to_favorites' | 'add_to_favorite_list' | 'open_add_to_order' | 'add_to_cart',
+    product: Product,
+    extraMetadata: Record<string, unknown> = {}
+  ) => {
+    const query = search.trim() || product.name
+    const selectedIndex = filteredRankedProducts.findIndex((item) => item.product.id === product.id)
+    const selectedRankedProduct = selectedIndex >= 0 ? filteredRankedProducts[selectedIndex] : undefined
+    const topResults = filteredRankedProducts.slice(0, 5).map(({ product: itemProduct, score }) => ({
+      id: itemProduct.id,
+      name: itemProduct.name,
+      price: itemProduct.price,
+      category: itemProduct.category,
+      score,
+    }))
+
+    void fetch('/api/search-events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: searchSource,
+        query,
+        normalizedQuery: parsedSearch.query,
+        resultCount: filteredRankedProducts.length,
+        topResults,
+        filters: {
+          category,
+          supplier,
+          unit,
+          priceRange,
+          maxPrice: parsedSearch.maxPrice,
+          onlyFavorites,
+          onlyCart,
+          sortMode,
+        },
+        metadata: {
+          action,
+          searchStack: 'lexical-taxonomy-vector-rrf',
+          vector: vectorMetadata,
+          vision:
+            searchSource === 'image' || searchSource === 'image-suggestion'
+              ? visionMetadata
+              : undefined,
+          semanticCategories: semanticHints.flatMap((hint) => hint.categories),
+          selectedProduct: {
+            id: product.id,
+            name: product.name,
+            category: product.category,
+            price: product.price,
+            rank: selectedIndex >= 0 ? selectedIndex + 1 : null,
+            score: selectedRankedProduct?.score,
+            reason: selectedRankedProduct?.reason,
+          },
+          hadSearchQuery: Boolean(search.trim()),
+          ...extraMetadata,
+        },
+        user: {
+          id: user?.id,
+          role: role ?? undefined,
+          restaurantName,
+        },
+      }),
+    }).catch(() => {
+      // Search analytics must never block catalog actions.
+    })
+  }
+
+  const logSearchFeedback = (
+    action: SearchFeedbackAction,
+    product?: Product,
+    extraMetadata: Record<string, unknown> = {}
+  ) => {
+    const query = search.trim() || product?.name || notFoundForm.name.trim()
+    const selectedIndex = product
+      ? filteredRankedProducts.findIndex((item) => item.product.id === product.id)
+      : -1
+    const selectedRankedProduct = selectedIndex >= 0 ? filteredRankedProducts[selectedIndex] : undefined
+    const topResults = filteredRankedProducts.slice(0, 5).map(({ product: itemProduct, score }) => ({
+      id: itemProduct.id,
+      name: itemProduct.name,
+      price: itemProduct.price,
+      category: itemProduct.category,
+      score,
+    }))
+
+    if (!query) return
+
+    void fetch('/api/search-events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: searchSource,
+        query,
+        normalizedQuery: parsedSearch.query,
+        resultCount: filteredRankedProducts.length,
+        topResults,
+        filters: {
+          category,
+          supplier,
+          unit,
+          priceRange,
+          maxPrice: parsedSearch.maxPrice,
+          onlyFavorites,
+          onlyCart,
+          sortMode,
+        },
+        metadata: {
+          action,
+          searchStack: 'lexical-taxonomy-vector-rrf',
+          vector: vectorMetadata,
+          vision:
+            searchSource === 'image' || searchSource === 'image-suggestion'
+              ? visionMetadata
+              : undefined,
+          semanticCategories: semanticHints.flatMap((hint) => hint.categories),
+          selectedProduct: product
+            ? {
+                id: product.id,
+                name: product.name,
+                category: product.category,
+                price: product.price,
+                rank: selectedIndex >= 0 ? selectedIndex + 1 : null,
+                score: selectedRankedProduct?.score,
+                reason: selectedRankedProduct?.reason,
+              }
+            : undefined,
+          feedback: extraMetadata,
+          hadSearchQuery: Boolean(search.trim()),
+        },
+        user: {
+          id: user?.id,
+          role: role ?? undefined,
+          restaurantName,
+        },
+      }),
+    }).catch(() => {
+      // Feedback logging must never block catalog actions.
+    })
+  }
+
+  const handleOpenBadResultFeedback = (product: Product) => {
+    setFeedbackProduct(product)
+    setFeedbackExpected('')
+    setFeedbackComment('')
+    setFeedbackMessage('')
+  }
+
+  const handleCloseBadResultFeedback = () => {
+    setFeedbackProduct(null)
+    setFeedbackExpected('')
+    setFeedbackComment('')
+  }
+
+  const handleSubmitBadResultFeedback = () => {
+    if (!feedbackProduct) return
+
+    logSearchFeedback('bad_result', feedbackProduct, {
+      expectedProduct: feedbackExpected.trim() || undefined,
+      comment: feedbackComment.trim() || undefined,
+    })
+    handleCloseBadResultFeedback()
+    setFeedbackMessage('Спасибо, записал сигнал качества для разбора выдачи.')
+  }
+
+  const handleSubmitMissingProductFeedback = () => {
+    const expectedProduct = notFoundForm.name.trim()
+    if (!expectedProduct) return
+
+    logSearchFeedback('expected_product_missing', undefined, {
+      expectedProduct,
+      quantity: notFoundForm.quantity || undefined,
+      unit: notFoundForm.unit || undefined,
+      department: notFoundForm.role || undefined,
+      comment: notFoundForm.comment || undefined,
+    })
+    setShowNotFound(false)
+    setNotFoundForm({ name: '', quantity: '', unit: '', comment: '', role: '' })
+    setFeedbackMessage('Спасибо, записал товар как отсутствующий в выдаче.')
+  }
+
+  useEffect(() => {
+    let cancelled = false
+
+    void fetch('/api/catalog')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.products)) return
+
+        const loadedProducts = data.products.filter(
+          (product: Product) =>
+            product &&
+            typeof product.id === 'string' &&
+            typeof product.name === 'string' &&
+            typeof product.category === 'string'
+        )
+
+        if (loadedProducts.length > 0) {
+          setProducts(loadedProducts)
+        }
+      })
+      .catch(() => {
+        // The bundled catalog keeps the UI usable when an external source is unavailable.
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    const query = search.trim()
+
+    if (!query) {
+      return
+    }
+
+    let cancelled = false
+    const timeoutId = window.setTimeout(async () => {
+      try {
+        const response = await fetch('/api/vector-search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, limit: 120 }),
+        })
+        const data = await response.json()
+
+        if (!response.ok || cancelled) return
+
+        const scores: Record<string, VectorSearchScore> = {}
+
+        if (Array.isArray(data.results)) {
+          data.results.forEach((item: { productId?: unknown; similarity?: unknown; score?: unknown }) => {
+            if (
+              typeof item.productId === 'string' &&
+              typeof item.similarity === 'number' &&
+              typeof item.score === 'number'
+            ) {
+              scores[item.productId] = {
+                similarity: item.similarity,
+                score: item.score,
+              }
+            }
+          })
+        }
+
+        setVectorScores(scores)
+        setVectorSearchEnabled(Boolean(data.enabled))
+        setVectorMetadata({
+          enabled: Boolean(data.enabled),
+          engine: typeof data.engine === 'string' ? data.engine : undefined,
+          model: typeof data.model === 'string' ? data.model : undefined,
+          queryUnderstanding:
+            typeof data.queryUnderstanding === 'object' && data.queryUnderstanding !== null
+              ? {
+                  query:
+                    typeof data.queryUnderstanding.query === 'string'
+                      ? data.queryUnderstanding.query
+                      : undefined,
+                  intent:
+                    typeof data.queryUnderstanding.intent === 'string'
+                      ? data.queryUnderstanding.intent
+                      : undefined,
+                  categoryHint:
+                    typeof data.queryUnderstanding.categoryHint === 'string'
+                      ? data.queryUnderstanding.categoryHint
+                      : undefined,
+                  usedModel:
+                    typeof data.queryUnderstanding.usedModel === 'boolean'
+                      ? data.queryUnderstanding.usedModel
+                      : undefined,
+                  model:
+                    typeof data.queryUnderstanding.model === 'string'
+                      ? data.queryUnderstanding.model
+                      : undefined,
+                }
+              : undefined,
+        })
+      } catch {
+        if (!cancelled) {
+          setVectorScores({})
+          setVectorSearchEnabled(false)
+          setVectorMetadata({ enabled: false })
+        }
+      }
+    }, 450)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timeoutId)
+    }
+  }, [search])
+
+  useEffect(() => {
+    const query = search.trim()
+    if (!query) return
+
+    const timeoutId = window.setTimeout(() => {
+      const topResults = filteredRankedProducts.slice(0, 5).map(({ product, score }) => ({
+        id: product.id,
+        name: product.name,
+        price: product.price,
+        category: product.category,
+        score,
+      }))
+
+      void fetch('/api/search-events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: searchSource,
+          query,
+          normalizedQuery: parsedSearch.query,
+          resultCount: filteredRankedProducts.length,
+          topResults,
+          filters: {
+            category,
+            supplier,
+            unit,
+            priceRange,
+            maxPrice: parsedSearch.maxPrice,
+            onlyFavorites,
+            onlyCart,
+            sortMode,
+          },
+          metadata: {
+            searchStack: 'lexical-taxonomy-vector-rrf',
+            vector: vectorMetadata,
+            vision:
+              searchSource === 'image' || searchSource === 'image-suggestion'
+                ? visionMetadata
+                : undefined,
+            semanticCategories: semanticHints.flatMap((hint) => hint.categories),
+            resultReasons: filteredRankedProducts.slice(0, 5).map((item) => item.reason),
+          },
+          user: {
+            id: user?.id,
+            role: role ?? undefined,
+            restaurantName,
+          },
+        }),
+      }).catch(() => {
+        // Search analytics must never block the catalog UX.
+      })
+    }, 900)
+
+    return () => window.clearTimeout(timeoutId)
+  }, [
+    category,
+    filteredRankedProducts,
+    onlyCart,
+    onlyFavorites,
+    parsedSearch.maxPrice,
+    parsedSearch.query,
+    priceRange,
+    restaurantName,
+    role,
+    search,
+    searchSource,
+    sortMode,
+    supplier,
+    unit,
+    user?.id,
+    vectorMetadata,
+    visionMetadata,
+    semanticHints,
+  ])
+
   // Избранное
   const handleFavClick = (product: Product) => {
     if (favoriteIds.has(product.id)) {
       removeFromFavorites(product.id)
     } else {
+      logSearchAction('open_favorite', product)
       setPendingFav(product)
     }
   }
@@ -176,12 +667,14 @@ export default function CatalogPage() {
   const handleAddToGeneral = () => {
     if (!pendingFav) return
     addToFavorites(pendingFav)
+    logSearchAction('add_to_favorites', pendingFav)
     setPendingFav(null)
   }
 
   const handleAddToList = (listId: string) => {
     if (!pendingFav) return
     addToFavoriteList(pendingFav, listId)
+    logSearchAction('add_to_favorite_list', pendingFav, { favoriteListId: listId })
     setPendingFav(null)
   }
 
@@ -202,6 +695,7 @@ export default function CatalogPage() {
 
   // Добавить в заказ
   const handleAddToOrder = (product: Product) => {
+    logSearchAction('open_add_to_order', product)
     setPendingOrder(product)
     setOrderQty('')
     setOrderComment('')
@@ -210,6 +704,10 @@ export default function CatalogPage() {
   const handleConfirmOrder = () => {
     if (!pendingOrder || !orderQty) return
     addToCart(pendingOrder, Number(orderQty), orderComment)
+    logSearchAction('add_to_cart', pendingOrder, {
+      quantity: Number(orderQty),
+      hasComment: Boolean(orderComment.trim()),
+    })
     setPendingOrder(null)
     router.push('/order')
   }
@@ -245,6 +743,7 @@ export default function CatalogPage() {
     recognition.onresult = (event) => {
       const transcript = event.results[0]?.[0]?.transcript ?? ''
       const query = cleanVoiceSearchQuery(transcript)
+      setSearchSource('voice')
       setSearch(query || transcript)
       setVoiceMessage(query ? `Распознано: ${query}` : 'Не удалось разобрать запрос.')
     }
@@ -280,6 +779,8 @@ export default function CatalogPage() {
 
     setIsImageSearching(true)
     setImageMessage('Распознаю фото...')
+    setImageSuggestions([])
+    setImageSuggestionIndex(0)
     setImagePreview(URL.createObjectURL(file))
 
     const formData = new FormData()
@@ -297,6 +798,21 @@ export default function CatalogPage() {
         return
       }
 
+      const suggestions = Array.isArray(data.suggestions) ? data.suggestions.filter(Boolean) : [data.query]
+      setImageSuggestions(suggestions)
+      setImageSuggestionIndex(0)
+      setVisionMetadata({
+        query: typeof data.query === 'string' ? data.query : undefined,
+        rawText: typeof data.rawText === 'string' ? data.rawText : undefined,
+        mode: typeof data.mode === 'string' ? data.mode : undefined,
+        fallbackReason: typeof data.fallbackReason === 'string' ? data.fallbackReason : undefined,
+        suggestions,
+        suggestionIndex: 0,
+        imageName: file.name,
+        imageType: file.type,
+        imageSize: file.size,
+      })
+      setSearchSource('image')
       setSearch(data.query)
       setImageMessage(`Фото распознано: ${data.query}`)
     } catch {
@@ -307,6 +823,40 @@ export default function CatalogPage() {
         imageInputRef.current.value = ''
       }
     }
+  }
+
+  const clearImageSearch = () => {
+    if (imagePreview) {
+      URL.revokeObjectURL(imagePreview)
+    }
+    setImagePreview('')
+    setImageMessage('')
+    setImageSuggestions([])
+    setImageSuggestionIndex(0)
+    setVisionMetadata(null)
+    setSearch('')
+    if (imageInputRef.current) {
+      imageInputRef.current.value = ''
+    }
+  }
+
+  const useNextImageSuggestion = () => {
+    if (imageSuggestions.length < 2) return
+    const nextIndex = (imageSuggestionIndex + 1) % imageSuggestions.length
+    const nextQuery = imageSuggestions[nextIndex]
+    setImageSuggestionIndex(nextIndex)
+    setVisionMetadata((metadata) =>
+      metadata
+        ? {
+            ...metadata,
+            query: nextQuery,
+            suggestionIndex: nextIndex,
+          }
+        : metadata
+    )
+    setSearchSource('image-suggestion')
+    setSearch(nextQuery)
+    setImageMessage(`Фото распознано: ${nextQuery}`)
   }
 
   return (
@@ -336,9 +886,13 @@ export default function CatalogPage() {
             placeholder="Поиск по названию, поставщику или смыслу: например, камчатский краб"
             value={search}
             onChange={(e) => {
+              setSearchSource('text')
               setSearch(e.target.value)
               setVoiceMessage('')
               setImageMessage('')
+              setImagePreview('')
+              setImageSuggestions([])
+              setImageSuggestionIndex(0)
             }}
           />
           <input
@@ -380,7 +934,29 @@ export default function CatalogPage() {
                 className="h-12 w-12 rounded-md object-cover"
               />
             )}
-            <span>{imageMessage}</span>
+            <span className="min-w-0 flex-1">{imageMessage}</span>
+            {imageSuggestions.length > 1 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={useNextImageSuggestion}
+                className="shrink-0"
+              >
+                Не то
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={clearImageSearch}
+              title="Сбросить фото-поиск"
+              aria-label="Сбросить фото-поиск"
+              className="shrink-0"
+            >
+              <X className="size-4" />
+            </Button>
           </div>
         )}
         {voiceMessage && (
@@ -388,10 +964,18 @@ export default function CatalogPage() {
             {voiceMessage}
           </div>
         )}
-        {search.trim() && hasSemanticResults && (
+        {feedbackMessage && (
+          <div className="mb-3 rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+            {feedbackMessage}
+          </div>
+        )}
+        {search.trim() && (hasSemanticResults || hasVectorResults) && (
           <div className="mb-3 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-800">
-            Найдены смысловые совпадения: запрос сопоставлен с категорией{' '}
-            {semanticHints.flatMap((hint) => hint.categories).join(', ')} и близкими товарами.
+            Найдены гибридные совпадения:{' '}
+            {semanticHints.length > 0
+              ? `запрос сопоставлен с категорией ${semanticHints.flatMap((hint) => hint.categories).join(', ')}`
+              : 'запрос сопоставлен с близкими товарами'}
+            {hasVectorResults ? ' и векторной близостью.' : ' и близкими товарами.'}
           </div>
         )}
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -459,7 +1043,7 @@ export default function CatalogPage() {
                 onChange={(e) => setSupplier(e.target.value)}
                 className="h-8 rounded-lg border border-gray-200 bg-white px-2 text-sm text-gray-700 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
               >
-                {SUPPLIERS.map((item) => (
+                {suppliers.map((item) => (
                   <option key={item} value={item}>
                     {item}
                   </option>
@@ -473,7 +1057,7 @@ export default function CatalogPage() {
                 onChange={(e) => setUnit(e.target.value)}
                 className="h-8 rounded-lg border border-gray-200 bg-white px-2 text-sm text-gray-700 outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
               >
-                {UNITS.map((item) => (
+                {units.map((item) => (
                   <option key={item} value={item}>
                     {item}
                   </option>
@@ -512,7 +1096,7 @@ export default function CatalogPage() {
           </div>
         )}
         <div className="flex gap-2 flex-wrap">
-          {CATEGORIES.map((cat) => (
+          {categories.map((cat) => (
             <button
               key={cat}
               onClick={() => setCategory(cat)}
@@ -543,7 +1127,7 @@ export default function CatalogPage() {
                 <th className="text-left px-4 py-3 font-medium text-gray-600">Категория</th>
                 <th className="text-left px-4 py-3 font-medium text-gray-600">Ед.</th>
                 <th className="text-left px-4 py-3 font-medium text-gray-600">Цена</th>
-                <th className="w-52"></th>
+                <th className="w-64"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
@@ -581,6 +1165,14 @@ export default function CatalogPage() {
                         >
                           + В заказ
                         </button>
+                        {search.trim() && (
+                          <button
+                            onClick={() => handleOpenBadResultFeedback(product)}
+                            className="text-sm px-2.5 py-1.5 rounded-lg border border-red-100 text-red-500 hover:border-red-200 hover:bg-red-50 transition-all font-medium"
+                          >
+                            Не то
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -592,8 +1184,45 @@ export default function CatalogPage() {
       </div>
 
       <p className="text-xs text-gray-400 mt-3 text-right">
-        Найдено: {filtered.length} из {rankedProducts.length} в текущей выдаче · всего {MOCK_CATALOG.length}
+        Найдено: {filtered.length} из {rankedProducts.length} в текущей выдаче · всего {products.length}
       </p>
+
+      <Dialog open={!!feedbackProduct} onOpenChange={handleCloseBadResultFeedback}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Что не так с результатом?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-gray-500 -mt-2">{feedbackProduct?.name}</p>
+          <div className="space-y-3 mt-2">
+            <div>
+              <label className="text-sm font-medium text-gray-700">Что ожидали найти?</label>
+              <Input
+                autoFocus
+                placeholder="Например: краб камчатский очищенный"
+                value={feedbackExpected}
+                onChange={(e) => setFeedbackExpected(e.target.value)}
+                className="mt-1"
+              />
+            </div>
+            <div>
+              <label className="text-sm font-medium text-gray-700">Комментарий</label>
+              <Textarea
+                placeholder="Почему этот товар не подходит?"
+                value={feedbackComment}
+                onChange={(e) => setFeedbackComment(e.target.value)}
+                className="mt-1 resize-none"
+                rows={3}
+              />
+            </div>
+            <Button
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white"
+              onClick={handleSubmitBadResultFeedback}
+            >
+              Отправить
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Модалка: добавить в избранное */}
       <Dialog open={!!pendingFav} onOpenChange={handleCloseFav}>
@@ -768,10 +1397,7 @@ export default function CatalogPage() {
             </div>
             <Button
               className="w-full bg-blue-600 hover:bg-blue-700 text-white"
-              onClick={() => {
-                setShowNotFound(false)
-                setNotFoundForm({ name: '', quantity: '', unit: '', comment: '', role: '' })
-              }}
+              onClick={handleSubmitMissingProductFeedback}
               disabled={!notFoundForm.name}
             >
               Отправить запрос
