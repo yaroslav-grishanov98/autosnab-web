@@ -35,6 +35,14 @@ const hasSearchPhrase = (haystack: string, phrase: string) => {
   return haystack.includes(normalizedPhrase)
 }
 
+const queryAliases: Record<string, string> = {
+  вишенка: 'вишня',
+  вишенки: 'вишня',
+  вешенка: 'вешенки',
+}
+
+const applyQueryAlias = (query: string) => queryAliases[query] ?? query
+
 const matchesRuleCategory = (productCategory: string, rule: SemanticRule) =>
   rule.categories.some((hintCategory) => hasTerm(productCategory, hintCategory))
 
@@ -88,6 +96,7 @@ export function parseSearchQuery(query: string): ParsedSearchQuery {
   normalizedQuery = normalize(
     normalizedQuery.replace(/\b(товары|товар|найди|покажи|есть|что|из|каталога|руб|рублей|р)\b/g, ' ')
   )
+  normalizedQuery = applyQueryAlias(normalizedQuery)
 
   return {
     query: maxPrice !== undefined ? normalizedQuery : normalizedQuery || query.trim(),
