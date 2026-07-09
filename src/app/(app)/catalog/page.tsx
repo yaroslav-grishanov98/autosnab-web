@@ -80,6 +80,8 @@ type VisionSearchMetadata = {
 const ALL_CATEGORY_LABEL = 'Все'
 const ALL_SUPPLIERS_LABEL = 'Все поставщики'
 const ALL_UNITS_LABEL = 'Все ед.'
+const INITIAL_PRODUCT_LIMIT = 30
+const CATEGORY_PREVIEW_LIMIT = 18
 const PRICE_RANGES: { id: PriceRangeId; label: string; min?: number; max?: number }[] = [
   { id: 'all', label: 'Любая цена' },
   { id: 'under-100', label: 'До 100 ₽', max: 100 },
@@ -124,6 +126,7 @@ export default function CatalogPage() {
   const [sortMode, setSortMode] = useState<SortMode>('relevance')
   const [onlyFavorites, setOnlyFavorites] = useState(false)
   const [onlyCart, setOnlyCart] = useState(false)
+  const [showAllCategories, setShowAllCategories] = useState(false)
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -255,9 +258,6 @@ export default function CatalogPage() {
       return b.score - a.score || a.product.name.localeCompare(b.product.name, 'ru')
     })
   const filtered = filteredRankedProducts.map((item) => item.product)
-  const hasSemanticResults = rankedProducts.some((item) => item.reason === 'semantic' || item.reason === 'hybrid')
-  const hasVectorResults = Boolean(search.trim()) && vectorSearchEnabled && rankedProducts.some((item) => item.reason === 'vector' || item.reason === 'hybrid')
-  const semanticHints = getSemanticHints(search)
   const activeFilterCount = [
     category !== ALL_CATEGORY_LABEL,
     supplier !== ALL_SUPPLIERS_LABEL,
@@ -267,6 +267,25 @@ export default function CatalogPage() {
     onlyFavorites,
     onlyCart,
   ].filter(Boolean).length
+  const isInitialCatalogView = !search.trim() && activeFilterCount === 0 && sortMode === 'relevance'
+  const initialProductSample = useMemo(() => {
+    if (products.length <= INITIAL_PRODUCT_LIMIT) return products
+
+    return products
+      .map((product) => ({ product, random: Math.random() }))
+      .sort((a, b) => a.random - b.random)
+      .slice(0, INITIAL_PRODUCT_LIMIT)
+      .map(({ product }) => product)
+  }, [products])
+  const visibleProducts = isInitialCatalogView ? initialProductSample : filtered
+  const visibleCategories =
+    showAllCategories || !isInitialCatalogView
+      ? categories
+      : categories.slice(0, CATEGORY_PREVIEW_LIMIT)
+  const hiddenCategoryCount = Math.max(categories.length - visibleCategories.length, 0)
+  const hasSemanticResults = rankedProducts.some((item) => item.reason === 'semantic' || item.reason === 'hybrid')
+  const hasVectorResults = Boolean(search.trim()) && vectorSearchEnabled && rankedProducts.some((item) => item.reason === 'vector' || item.reason === 'hybrid')
+  const semanticHints = getSemanticHints(search)
   const activeFilters = [
     category !== ALL_CATEGORY_LABEL ? { label: category, reset: () => setCategory(ALL_CATEGORY_LABEL) } : null,
     supplier !== ALL_SUPPLIERS_LABEL ? { label: supplier, reset: () => setSupplier(ALL_SUPPLIERS_LABEL) } : null,
@@ -1096,9 +1115,10 @@ export default function CatalogPage() {
           </div>
         )}
         <div className="flex gap-2 flex-wrap">
-          {categories.map((cat) => (
+          {visibleCategories.map((cat) => (
             <button
               key={cat}
+              type="button"
               onClick={() => setCategory(cat)}
               className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
                 category === cat ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
@@ -1107,12 +1127,21 @@ export default function CatalogPage() {
               {cat}
             </button>
           ))}
+          {hiddenCategoryCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAllCategories(true)}
+              className="px-3 py-1.5 rounded-full text-sm font-medium text-gray-500 bg-white border border-gray-200 hover:border-blue-200 hover:text-blue-700 hover:bg-blue-50 transition-colors"
+            >
+              Еще {hiddenCategoryCount}
+            </button>
+          )}
         </div>
       </div>
 
       {/* Product grid */}
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-        {filtered.length === 0 ? (
+        {visibleProducts.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 gap-3">
             <div className="text-4xl">🔍</div>
             <p className="text-gray-500">Товары не найдены</p>
@@ -1131,7 +1160,7 @@ export default function CatalogPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {filtered.map((product) => {
+              {visibleProducts.map((product) => {
                 const isFav = favoriteIds.has(product.id)
                 return (
                   <tr key={product.id} className="hover:bg-gray-50 transition-colors">
@@ -1191,7 +1220,9 @@ export default function CatalogPage() {
       </div>
 
       <p className="text-xs text-gray-400 mt-3 text-right">
-        Найдено: {filtered.length} из {rankedProducts.length} в текущей выдаче · всего {products.length}
+        {isInitialCatalogView
+          ? `Показано: ${visibleProducts.length} случайных позиций · всего ${products.length}`
+          : `Найдено: ${visibleProducts.length} из ${rankedProducts.length} в текущей выдаче · всего ${products.length}`}
       </p>
 
       <Dialog open={!!feedbackProduct} onOpenChange={handleCloseBadResultFeedback}>
