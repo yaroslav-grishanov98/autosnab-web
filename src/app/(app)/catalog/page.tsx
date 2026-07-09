@@ -81,7 +81,6 @@ const ALL_CATEGORY_LABEL = 'Все'
 const ALL_SUPPLIERS_LABEL = 'Все поставщики'
 const ALL_UNITS_LABEL = 'Все ед.'
 const INITIAL_PRODUCT_LIMIT = 30
-const CATEGORY_PREVIEW_LIMIT = 18
 const PRICE_RANGES: { id: PriceRangeId; label: string; min?: number; max?: number }[] = [
   { id: 'all', label: 'Любая цена' },
   { id: 'under-100', label: 'До 100 ₽', max: 100 },
@@ -126,7 +125,6 @@ export default function CatalogPage() {
   const [sortMode, setSortMode] = useState<SortMode>('relevance')
   const [onlyFavorites, setOnlyFavorites] = useState(false)
   const [onlyCart, setOnlyCart] = useState(false)
-  const [showAllCategories, setShowAllCategories] = useState(false)
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -150,10 +148,6 @@ export default function CatalogPage() {
 
   const favoriteIds = new Set(favorites.map((f) => f.id))
   const cartIds = new Set(cartItems.map((item) => item.id))
-  const categories = useMemo(
-    () => [ALL_CATEGORY_LABEL, ...Array.from(new Set(products.map((p) => p.category)))],
-    [products]
-  )
   const suppliers = useMemo(
     () => [
       ALL_SUPPLIERS_LABEL,
@@ -278,11 +272,6 @@ export default function CatalogPage() {
       .map(({ product }) => product)
   }, [products])
   const visibleProducts = isInitialCatalogView ? initialProductSample : filtered
-  const visibleCategories =
-    showAllCategories || !isInitialCatalogView
-      ? categories
-      : categories.slice(0, CATEGORY_PREVIEW_LIMIT)
-  const hiddenCategoryCount = Math.max(categories.length - visibleCategories.length, 0)
   const hasSemanticResults = rankedProducts.some((item) => item.reason === 'semantic' || item.reason === 'hybrid')
   const hasVectorResults = Boolean(search.trim()) && vectorSearchEnabled && rankedProducts.some((item) => item.reason === 'vector' || item.reason === 'hybrid')
   const semanticHints = getSemanticHints(search)
@@ -1114,29 +1103,6 @@ export default function CatalogPage() {
             ))}
           </div>
         )}
-        <div className="flex gap-2 flex-wrap">
-          {visibleCategories.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setCategory(cat)}
-              className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
-                category === cat ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
-          {hiddenCategoryCount > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowAllCategories(true)}
-              className="px-3 py-1.5 rounded-full text-sm font-medium text-gray-500 bg-white border border-gray-200 hover:border-blue-200 hover:text-blue-700 hover:bg-blue-50 transition-colors"
-            >
-              Еще {hiddenCategoryCount}
-            </button>
-          )}
-        </div>
       </div>
 
       {/* Product grid */}
