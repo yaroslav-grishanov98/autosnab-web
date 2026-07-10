@@ -89,6 +89,17 @@ const PRICE_RANGES: { id: PriceRangeId; label: string; min?: number; max?: numbe
   { id: '700-plus', label: 'От 700 ₽', min: 700 },
 ]
 
+const getStableSampleScore = (product: Product, index: number) => {
+  const seed = `${product.id}:${product.article}:${index}`
+  let hash = 0
+
+  for (let charIndex = 0; charIndex < seed.length; charIndex += 1) {
+    hash = (hash * 31 + seed.charCodeAt(charIndex)) >>> 0
+  }
+
+  return hash
+}
+
 export default function CatalogPage() {
   const router = useRouter()
   const user = useStore((s) => s.user)
@@ -117,6 +128,7 @@ export default function CatalogPage() {
   const [searchSource, setSearchSource] = useState<SearchSource>('text')
   const [vectorScores, setVectorScores] = useState<Record<string, VectorSearchScore>>({})
   const [vectorSearchEnabled, setVectorSearchEnabled] = useState(false)
+  const [isVectorSearching, setIsVectorSearching] = useState(false)
   const [vectorMetadata, setVectorMetadata] = useState<VectorSearchMetadata>({ enabled: false })
   const [showFilters, setShowFilters] = useState(false)
   const [supplier, setSupplier] = useState(ALL_SUPPLIERS_LABEL)
@@ -127,6 +139,7 @@ export default function CatalogPage() {
   const [onlyCart, setOnlyCart] = useState(false)
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
+  const lastSearchEventKeyRef = useRef('')
 
   // Модалка: добавить в избранное
   const [pendingFav, setPendingFav] = useState<Product | null>(null)
@@ -266,8 +279,8 @@ export default function CatalogPage() {
     if (products.length <= INITIAL_PRODUCT_LIMIT) return products
 
     return products
-      .map((product) => ({ product, random: Math.random() }))
-      .sort((a, b) => a.random - b.random)
+      .map((product, index) => ({ product, score: getStableSampleScore(product, index) }))
+      .sort((a, b) => a.score - b.score)
       .slice(0, INITIAL_PRODUCT_LIMIT)
       .map(({ product }) => product)
   }, [products])
@@ -508,10 +521,26 @@ export default function CatalogPage() {
     const query = search.trim()
 
     if (!query) {
+      const timeoutId = window.setTimeout(() => {
+        setIsVectorSearching(false)
+        setVectorScores({})
+        setVectorSearchEnabled(false)
+        setVectorMetadata({ enabled: false })
+      }, 0)
+
+      return () => window.clearTimeout(timeoutId)
+    }
+
+    if (typeof window === 'undefined') {
       return
     }
 
     let cancelled = false
+    const pendingStateTimeoutId = window.setTimeout(() => {
+      if (!cancelled) {
+        setIsVectorSearching(true)
+      }
+    }, 0)
     const timeoutId = window.setTimeout(async () => {
       try {
         const response = await fetch('/api/vector-search', {
@@ -578,11 +607,16 @@ export default function CatalogPage() {
           setVectorSearchEnabled(false)
           setVectorMetadata({ enabled: false })
         }
+      } finally {
+        if (!cancelled) {
+          setIsVectorSearching(false)
+        }
       }
     }, 450)
 
     return () => {
       cancelled = true
+      window.clearTimeout(pendingStateTimeoutId)
       window.clearTimeout(timeoutId)
     }
   }, [search])
@@ -590,6 +624,7 @@ export default function CatalogPage() {
   useEffect(() => {
     const query = search.trim()
     if (!query) return
+    if (isVectorSearching) return
 
     const timeoutId = window.setTimeout(() => {
       const topResults = filteredRankedProducts.slice(0, 5).map(({ product, score }) => ({
@@ -599,6 +634,31 @@ export default function CatalogPage() {
         category: product.category,
         score,
       }))
+      const eventKey = JSON.stringify({
+        source: searchSource,
+        query,
+        normalizedQuery: parsedSearch.query,
+        resultCount: filteredRankedProducts.length,
+        topResults,
+        filters: {
+          category,
+          supplier,
+          unit,
+          priceRange,
+          maxPrice: parsedSearch.maxPrice,
+          onlyFavorites,
+          onlyCart,
+          sortMode,
+        },
+        vector: vectorMetadata,
+        vision: searchSource === 'image' || searchSource === 'image-suggestion' ? visionMetadata : null,
+      })
+
+      if (lastSearchEventKeyRef.current === eventKey) {
+        return
+      }
+
+      lastSearchEventKeyRef.current = eventKey
 
       void fetch('/api/search-events', {
         method: 'POST',
@@ -644,6 +704,7 @@ export default function CatalogPage() {
   }, [
     category,
     filteredRankedProducts,
+    isVectorSearching,
     onlyCart,
     onlyFavorites,
     parsedSearch.maxPrice,
