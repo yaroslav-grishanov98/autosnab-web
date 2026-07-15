@@ -15,7 +15,7 @@ npm run dev
 3. In Langfuse, check:
    - `source`: `text`, `voice`, `image`, or `image-suggestion`;
    - `vision`: raw recognized text, mode, fallback, suggestions;
-   - `vector.engine`: expected `minilm-l12-faiss-zvec`;
+   - `vector.engine`: expected `minilm-l12-qdrant-cloud`;
    - `vector.queryUnderstanding`: Groq query, intent, category hint;
    - `semanticCategories`;
    - `resultReasons`;
