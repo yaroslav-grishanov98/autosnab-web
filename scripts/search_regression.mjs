@@ -96,6 +96,21 @@ const cases = [
     mustNotIncludeCategory: 'бакалея',
   },
   {
+    query: 'кулбника',
+    mustIncludeCategory: 'фрукты и ягоды',
+    mustNotIncludeCategory: 'бакалея',
+  },
+  {
+    query: 'помидоы',
+    mustIncludeCategory: 'овощи и грибы',
+    mustNotIncludeCategory: 'вода,соки,напитки',
+  },
+  {
+    query: 'курциа',
+    mustIncludeCategory: 'мясо и птица',
+    mustNotIncludeCategory: 'соусы и приправы',
+  },
+  {
     query: 'хозтовары',
     maxResults: 0,
   },
