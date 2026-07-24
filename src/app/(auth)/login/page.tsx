@@ -31,7 +31,7 @@ export default function LoginPage() {
         return
       }
       login(data.user)
-      router.push('/catalog')
+      router.push(data.user.role === 'supplier' ? '/supplier-upload' : '/catalog')
     } catch {
       setError('Ошибка сети')
     } finally {

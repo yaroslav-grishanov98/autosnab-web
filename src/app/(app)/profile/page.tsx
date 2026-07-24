@@ -12,6 +12,7 @@ const ROLE_ICONS: Record<Role, string> = {
   bar: '🍸',
   hall: '🪑',
   admin: '👤',
+  supplier: '📦',
 }
 
 const STATUS_COLORS: Record<string, string> = {

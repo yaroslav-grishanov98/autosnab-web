@@ -7,11 +7,15 @@ import { useStore } from '@/lib/store'
 import { ROLES } from '@/lib/mock-data'
 import { cn } from '@/lib/utils'
 
-const NAV = [
+const ESTABLISHMENT_NAV = [
   { href: '/order', label: 'Заказ', icon: '📋' },
   { href: '/catalog', label: 'Каталог', icon: '🔍' },
   { href: '/favorites', label: 'Избранное', icon: '♥' },
   { href: '/history', label: 'История', icon: '🕒' },
+]
+
+const SUPPLIER_NAV = [
+  { href: '/supplier-upload', label: 'Загрузка товаров', icon: '📦' },
 ]
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -23,6 +27,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const cartItems = useStore((s) => s.cartItems)
   const roleLabel = ROLES.find((r) => r.id === role)?.label ?? 'Гость'
   const cartCount = cartItems.length
+  const navigation = role === 'supplier' ? SUPPLIER_NAV : ESTABLISHMENT_NAV
 
   useEffect(() => {
     if (!user) {
@@ -43,7 +48,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <div className="flex items-center gap-6">
           <span className="text-lg font-bold text-blue-600">АвтоСнаб</span>
           <nav className="flex items-center gap-1">
-            {NAV.map((n) => (
+            {navigation.map((n) => (
               <Link
                 key={n.href}
                 href={n.href}

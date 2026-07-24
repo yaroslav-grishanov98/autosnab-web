@@ -10,7 +10,7 @@ export default function RootPage() {
 
   useEffect(() => {
     if (user) {
-      router.replace('/catalog')
+      router.replace(user.role === 'supplier' ? '/supplier-upload' : '/catalog')
     } else {
       router.replace('/login')
     }
