@@ -1,10 +1,11 @@
-export type Role = 'kitchen' | 'bar' | 'hall' | 'admin'
+export type Role = 'kitchen' | 'bar' | 'hall' | 'admin' | 'supplier'
 
 export const ROLES: { id: Role; label: string }[] = [
   { id: 'kitchen', label: 'Кухня' },
   { id: 'bar', label: 'Бар' },
   { id: 'hall', label: 'Зал' },
   { id: 'admin', label: 'Администратор' },
+  { id: 'supplier', label: 'Поставщик' },
 ]
 
 export interface Product {

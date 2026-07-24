@@ -14,6 +14,7 @@ const ROLE_ICONS: Record<Role, string> = {
   bar: '🍸',
   hall: '🪑',
   admin: '👤',
+  supplier: '📦',
 }
 
 export default function RegisterPage() {
@@ -48,7 +49,7 @@ export default function RegisterPage() {
         return
       }
       login(data.user)
-      router.push('/catalog')
+      router.push(form.role === 'supplier' ? '/supplier-upload' : '/catalog')
     } catch {
       setError('Ошибка сети')
     } finally {
